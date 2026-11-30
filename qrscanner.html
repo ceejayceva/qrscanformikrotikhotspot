@@ -101,6 +101,17 @@
             width: 100%;
             display: none;
         }
+        #stop-camera {
+            margin-top: 10px;
+            padding: 10px 20px;
+            background-color: #dc3545;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+            display: none;
+        }
         .manual-entry {
             margin-top: 20px;
             padding: 16px;
@@ -180,7 +191,7 @@
         </div>
         <button id="login-button" disabled>Continue to Login</button>
         <button id="try-camera" class="try-camera">Start Camera Scan</button>
-        <button id="stop-camera" style="margin-top: 10px; padding: 10px 20px; background-color: #dc3545; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; display: none;">Stop Camera</button>
+        <button id="stop-camera">Stop Camera</button>
         <div id="error-box" class="error-box"></div>
         <div class="manual-entry" id="manual-entry">
             <label for="manual-code">Enter voucher code:</label>
@@ -213,10 +224,8 @@
         let scanner = null;
         let libraryLoaded = false;
         let isScanning = false;
-        let frameCount = 0;
 
         function debug(msg) {
-            frameCount++;
             const line = document.createElement("div");
             line.textContent = "[" + new Date().toLocaleTimeString() + "] " + msg;
             debugLog.appendChild(line);
@@ -236,7 +245,7 @@
         }
 
         function redirectToLogin(code, password) {
-            debug("Redirecting to login with code: " + code);
+            debug("Redirecting with code: " + code);
             if (callback) {
                 window.location.href = callback + "?qr=" + encodeURIComponent(code);
             } else {
@@ -246,7 +255,6 @@
             }
         }
 
-        // Check if library loaded
         setTimeout(() => {
             if (typeof Html5Qrcode !== "undefined") {
                 libraryLoaded = true;
@@ -284,93 +292,51 @@
             stopCameraBtn.style.display = "block";
             loginBtn.style.display = "none";
             isScanning = true;
-            frameCount = 0;
-            debugLog.innerHTML = "";
 
             try {
                 scanner = new Html5Qrcode("qr-reader");
-                
-                // List cameras
-                Html5Qrcode.getCameras().then(cameras => {
-                    cameraInfo.textContent = "Found " + (cameras ? cameras.length : 0) + " camera(s)";
-                    console.log("[Scanner] Cameras:", cameras);
-                    
-                    if (!cameras || cameras.length === 0) {
-                        showManualFallback("No camera found");
-                        return;
-                    }
 
-                    // Prefer back camera
-                    const backCam = cameras.find(c => c.label.toLowerCase().includes("back"));
-                    const target = backCam || cameras[0];
-                    
-                    console.log("[Scanner] Using camera:", target.label, target.id);
-                    debug("Camera: " + target.label + " (" + target.id + ")");
+                // MINIMAL constraints - no width/height requirements
+                const config = {
+                    fps: 10,
+                    qrbox: null,  // scan full frame
+                    aspectRatio: 1.0,
+                    rememberLastUsedCamera: true
+                };
 
-                    // HIGH RESOLUTION - critical for QR detection
-                    const videoConstraints = { 
-                        deviceId: { exact: target.id },
-                        width: { min: 1280, ideal: 1920 },
-                        height: { min: 720, ideal: 1080 }
-                    };
-
-                    // NO qrbox - scan ENTIRE frame
-                    const config = {
-                        fps: 15,
-                        qrbox: null,  // scan full frame
-                        aspectRatio: 1.0,
-                        rememberLastUsedCamera: true,
-                        disableFlip: false
-                    };
-
-                    debug("Starting with HD constraints, full-frame scan, 15fps");
-
+                // Use facingMode instead of deviceId - more compatible
+                scanner.start(
+                    { facingMode: "environment" },
+                    config,
+                    onScanSuccess,
+                    onScanFailure
+                ).then(() => {
+                    setStatus("✓ Scanning... Hold QR code steady in center");
+                    loginBtn.style.display = "block";
+                    cameraInfo.textContent = "Camera: Back | Full-frame scan active";
+                    debug("Scanner started with facingMode");
+                }).catch(err => {
+                    debug("facingMode failed: " + (err.message || err));
+                    // Fallback: try without constraints
                     scanner.start(
-                        videoConstraints,
+                        undefined,
                         config,
                         onScanSuccess,
                         onScanFailure
                     ).then(() => {
-                        setStatus("✓ Scanning... Hold QR code steady in center");
+                        setStatus("✓ Scanning... (default camera)");
                         loginBtn.style.display = "block";
-                        cameraInfo.textContent = "Camera: " + target.label + " | HD | Full-frame scan";
-                        debug("Scanner started successfully");
-                    }).catch(err => {
-                        console.error("[Scanner] Start error:", err);
-                        debug("Start error: " + err.message);
-                        // Fallback: try without explicit constraints
-                        startScannerFallback(target.id);
+                        cameraInfo.textContent = "Camera: Default | Full-frame scan active";
+                        debug("Scanner started with default camera");
+                    }).catch(err2 => {
+                        debug("Default camera also failed: " + (err2.message || err2));
+                        showManualFallback("Camera start failed. Use manual entry.");
                     });
-                }).catch(err => {
-                    debug("Camera list error: " + err.message);
-                    showManualFallback("Cannot list cameras: " + err.message);
                 });
             } catch (e) {
-                console.error("[Scanner] Init error:", e);
                 debug("Init error: " + e.message);
                 showManualFallback("Scanner init failed: " + e.message);
             }
-        }
-
-        function startScannerFallback(cameraId) {
-            debug("Trying fallback scanner config...");
-            const config = {
-                fps: 10,
-                qrbox: null,
-                aspectRatio: 1.0
-            };
-            scanner.start(
-                { deviceId: { exact: cameraId } },
-                config,
-                onScanSuccess,
-                onScanFailure
-            ).then(() => {
-                setStatus("✓ Scanning... (fallback mode)");
-                debug("Fallback scanner started");
-            }).catch(err => {
-                debug("Fallback also failed: " + err.message);
-                showManualFallback("Camera start failed: " + err.message);
-            });
         }
 
         function onScanSuccess(decodedText) {
@@ -401,10 +367,6 @@
 
         function onScanFailure(error) {
             // Normal - no QR in frame
-            // Only log occasionally to avoid spam
-            if (frameCount % 150 === 0) {
-                debug("Scanning... (no QR detected yet)");
-            }
         }
 
         function showManualFallback(reason) {
