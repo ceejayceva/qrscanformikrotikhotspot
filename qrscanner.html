@@ -1,5 +1,3 @@
-
-<!--revised for clavisnet with camera permission handling and urlcallback-->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -22,21 +20,33 @@
             margin: 0 auto;
             box-shadow: 0 2px 8px rgba(0,0,0,0.1);
         }
-        h1 { margin-top: 0; color: #1a1a2e; }
+        h1 { margin-top: 0; color: #1a1a2e; font-size: 20px; }
         #qr-reader {
             width: 100%;
             max-width: 380px;
             margin: 20px auto;
+            border: 2px dashed #ccc;
+            border-radius: 8px;
+            min-height: 300px;
+            background: #000;
         }
         #output {
-            margin-top: 20px;
+            margin-top: 16px;
             font-size: 16px;
             color: #333;
             min-height: 40px;
+            display: none;
+        }
+        #status {
+            margin-top: 12px;
+            font-size: 14px;
+            color: #666;
+            min-height: 20px;
+            text-align: left;
         }
         #login-button {
             display: none;
-            margin-top: 20px;
+            margin-top: 16px;
             padding: 12px 24px;
             background-color: #007bff;
             color: white;
@@ -44,29 +54,27 @@
             border-radius: 6px;
             cursor: pointer;
             font-size: 16px;
+            width: 100%;
         }
         #login-button:disabled {
             background-color: gray;
             cursor: not-allowed;
         }
-        .status {
-            margin-top: 12px;
-            font-size: 14px;
-            color: #666;
-            min-height: 20px;
-        }
         .manual-entry {
             margin-top: 20px;
             padding: 16px;
-            background: #f8f9fa;
+            background: #fff3cd;
             border-radius: 8px;
             text-align: left;
-            display: none;
+            border: 1px solid #ffc107;
         }
+        .manual-entry.show { display: block; }
+        .manual-entry.hide { display: none; }
         .manual-entry label {
             display: block;
             margin-bottom: 8px;
             font-weight: 500;
+            font-size: 14px;
         }
         .manual-entry input {
             width: 100%;
@@ -76,56 +84,70 @@
             font-size: 16px;
             box-sizing: border-box;
         }
-        .secure-badge {
-            display: inline-block;
-            padding: 4px 8px;
-            border-radius: 4px;
-            font-size: 12px;
-            font-weight: 600;
-            margin-bottom: 12px;
+        .manual-entry button {
+            width: 100%;
+            margin-top: 12px;
+            padding: 12px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
         }
-        .secure-badge.secure { background: #d4edda; color: #155724; }
-        .secure-badge.insecure { background: #f8d7da; color: #721c24; }
+        .error-box {
+            background: #f8d7da;
+            border: 1px solid #f5c6cb;
+            color: #721c24;
+            padding: 12px;
+            border-radius: 6px;
+            margin-top: 12px;
+            font-size: 14px;
+            display: none;
+        }
+        .error-box.show { display: block; }
+        .camera-info {
+            font-size: 12px;
+            color: #999;
+            margin-top: 8px;
+            text-align: left;
+        }
     </style>
 </head>
 <body>
     <div class="card">
         <h1>QR Scanner</h1>
-        <div id="secure-badge"></div>
+        <div id="status">Initializing camera...</div>
         <div id="qr-reader"></div>
-        <div class="status" id="status">Checking camera access...</div>
         <div id="output">
             <p><strong>Code:</strong> <span id="username"></span></p>
         </div>
         <button id="login-button" disabled>Continue to Login</button>
-        <div class="manual-entry" id="manual-entry">
-            <label for="manual-code">Or enter voucher code manually:</label>
+        <div id="error-box" class="error-box"></div>
+        <div class="manual-entry hide" id="manual-entry">
+            <label for="manual-code">Camera unavailable? Enter voucher code manually:</label>
             <input type="text" id="manual-code" placeholder="Enter voucher code" autocomplete="off">
-            <button id="manual-submit" style="width: 100%; margin-top: 12px; padding: 12px; background-color: #007bff; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 16px;">Submit Code</button>
+            <button id="manual-submit">Submit Code</button>
         </div>
+        <div id="camera-info" class="camera-info"></div>
     </div>
 
     <script>
         const usernameElement = document.getElementById("username");
         const statusEl = document.getElementById("status");
+        const readerDiv = document.getElementById("qr-reader");
         const outputEl = document.getElementById("output");
         const loginBtn = document.getElementById("login-button");
         const manualEntry = document.getElementById("manual-entry");
         const manualCode = document.getElementById("manual-code");
         const manualSubmit = document.getElementById("manual-submit");
-        const secureBadge = document.getElementById("secure-badge");
+        const errorBox = document.getElementById("error-box");
+        const cameraInfo = document.getElementById("camera-info");
 
-        // Parse callback URL from query params
         const params = new URLSearchParams(window.location.search);
         const callback = params.get("callback");
-
-        // Check secure context (camera requires HTTPS/localhost)
         const isSecure = window.isSecureContext;
-        secureBadge.textContent = isSecure
-            ? "✓ Secure context (HTTPS/localhost) - Camera available"
-            : "⚠ Insecure context (HTTP) - Camera blocked by browser";
-        secureBadge.className = "secure-badge " + (isSecure ? "secure" : "insecure");
-
+        let scanner = null;
         let scannedCode = null;
 
         function setStatus(msg) {
@@ -133,12 +155,16 @@
             console.log("[Scanner] " + msg);
         }
 
+        function showError(msg) {
+            errorBox.textContent = msg;
+            errorBox.className = "error-box show";
+            setStatus(msg);
+        }
+
         function redirectToLogin(code, password) {
             if (callback) {
-                // Callback pattern: redirect back to login/status page with ?qr=
                 window.location.href = callback + "?qr=" + encodeURIComponent(code);
             } else {
-                // Direct pattern: redirect to login with ?username=&password=
                 const loginUrl = window.location.origin + "/login?username=" +
                     encodeURIComponent(code) + "&password=" + encodeURIComponent(password || "");
                 window.location.href = loginUrl;
@@ -150,17 +176,16 @@
                 setStatus("QR code detected! Redirecting...");
                 scannedCode = decodedText.trim();
 
-                // Support "code\npassword" format (split) or single code
                 const parts = scannedCode.split(/\r?\n/);
                 const username = parts[0];
                 const password = parts.length >= 2 ? parts[1] : "";
 
                 usernameElement.textContent = username;
                 outputEl.style.display = "block";
+                loginBtn.disabled = true;
 
-                // Stop scanner and redirect
-                if (window.html5QrcodeScanner) {
-                    window.html5QrcodeScanner.clear().then(() => {
+                if (scanner) {
+                    scanner.clear().then(() => {
                         redirectToLogin(username, password);
                     }).catch(() => {
                         redirectToLogin(username, password);
@@ -169,65 +194,88 @@
                     redirectToLogin(username, password);
                 }
             } catch (e) {
-                setStatus("Invalid QR code format");
+                showError("Invalid QR code format: " + e.message);
                 console.error(e);
             }
         }
 
         function onScanFailure(error) {
-            // Ignore - too verbose (no QR in frame)
+            // Ignore - no QR in frame
         }
 
         function showManualFallback(reason) {
-            setStatus(reason || "Camera unavailable. Enter code manually below.");
-            document.getElementById("qr-reader").style.display = "none";
-            manualEntry.style.display = "block";
+            setStatus(reason || "Camera unavailable.");
+            readerDiv.style.display = "none";
+            manualEntry.className = "manual-entry show";
             loginBtn.style.display = "none";
+            setTimeout(() => manualCode.focus(), 100);
         }
 
-        // Initialize scanner
-        if (!callback) {
-            setStatus("No callback URL provided. Using direct login redirect.");
+        function startScanner(cameraId) {
+            const constraints = cameraId ? { deviceId: { exact: cameraId } } : { facingMode: "environment" };
+            const config = { fps: 10, qrbox: 250, aspectRatio: 1.0, rememberLastUsedCamera: true };
+
+            setStatus("Starting camera...");
+
+            scanner.start(constraints, config, onScanSuccess, onScanFailure)
+                .then(() => {
+                    setStatus("Scanning... Point camera at QR code");
+                    cameraInfo.textContent = cameraId ? "Camera ID: " + cameraId : "Back camera";
+                })
+                .catch(err => {
+                    setStatus("Camera failed: " + err.message);
+                    console.error("Scanner start error:", err);
+                    // Try next camera or fallback
+                    if (cameraId) {
+                        // This specific camera failed, try listing again
+                        listAndTryCameras();
+                    } else {
+                        showManualFallback("Camera access failed: " + err.message);
+                    }
+                });
         }
 
-        if (!isSecure) {
-            setStatus("Camera access requires HTTPS. Please enter the code manually below.");
-            showManualFallback();
+        function listAndTryCameras() {
+            if (!Html5Qrcode || !Html5Qrcode.getCameras) {
+                showManualFallback("html5-qrcode getCameras not available");
+                return;
+            }
+
+            Html5Qrcode.getCameras().then(cameras => {
+                cameraInfo.textContent = "Found " + (cameras ? cameras.length : 0) + " camera(s)";
+                console.log("[Scanner] Cameras:", cameras);
+
+                if (!cameras || cameras.length === 0) {
+                    showManualFallback("No camera found on this device");
+                    return;
+                }
+
+                // Try back camera first, then any camera
+                const backCam = cameras.find(c => c.label.toLowerCase().includes("back"));
+                const firstCam = cameras[0];
+                const target = backCam || firstCam;
+
+                setStatus("Using camera: " + target.label);
+                startScanner(target.id);
+            }).catch(err => {
+                showManualFallback("Cannot list cameras: " + err.message);
+            });
+        }
+
+        // Check if camera API is available
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            showManualFallback("Camera API not supported by this browser");
+        } else if (!isSecure) {
+            showManualFallback("Camera requires HTTPS. This page is served over HTTP.");
+        } else if (!callback) {
+            setStatus("No callback URL. Using direct login redirect.");
+            listAndTryCameras();
         } else {
             try {
-                window.html5QrcodeScanner = new Html5QrcodeScanner("qr-reader", {
-                    fps: 10,
-                    qrbox: 250,
-                    aspectRatio: 1.0,
-                    rememberLastUsedCamera: true
-                });
-
-                // Prefer back camera
-                Html5Qrcode.getCameras().then(cameras => {
-                    if (cameras && cameras.length > 0) {
-                        const backCam = cameras.find(c =>
-                            c.label.toLowerCase().includes("back")
-                        ) || cameras[0];
-                        setStatus("Using camera: " + backCam.label);
-                    }
-                }).catch(err => {
-                    setStatus("Could not list cameras: " + err.message);
-                });
-
-                window.html5QrcodeScanner.render(
-                    { facingMode: "environment" },
-                    { fps: 10, qrbox: 250, aspectRatio: 1.0, rememberLastUsedCamera: true },
-                    onScanSuccess,
-                    onScanFailure
-                ).then(() => {
-                    setStatus("Scanning... Point camera at QR code");
-                }).catch(err => {
-                    setStatus("Camera error: " + err.message);
-                    showManualFallback("Camera access denied or unavailable.");
-                });
+                scanner = new Html5Qrcode("qr-reader");
+                listAndTryCameras();
             } catch (e) {
-                setStatus("Scanner initialization failed: " + e.message);
-                showManualFallback();
+                showManualFallback("Scanner init failed: " + e.message);
             }
         }
 
@@ -235,6 +283,7 @@
         manualSubmit.addEventListener("click", () => {
             const code = manualCode.value.trim();
             if (code) {
+                setStatus("Submitting code: " + code);
                 redirectToLogin(code, "");
             }
         });
